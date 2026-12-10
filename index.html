@@ -224,7 +224,7 @@ input::placeholder,textarea::placeholder{color:var(--text3)}
 .cefr-item{background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:12px;text-align:center}
 .cefr-level{font-family:'DM Mono',monospace;font-size:18px;font-weight:500;margin-bottom:4px}
 .cefr-count{font-size:22px;font-weight:700;font-family:'Syne',sans-serif}
-.activity-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.activity-grid{display:grid;grid-template-columns:repeat(7,minmax(0,28px));gap:4px}
 .activity-day{aspect-ratio:1;border-radius:3px;background:var(--bg4)}
 .activity-day.level-1{background:rgba(108,140,255,0.3)}
 .activity-day.level-2{background:rgba(108,140,255,0.55)}
@@ -666,9 +666,15 @@ input::placeholder,textarea::placeholder{color:var(--text3)}
     <!-- DASHBOARD VIEW -->
     <div id="dashboard-view" class="view">
       <div class="dashboard">
-        <div class="dash-title">Study Dashboard</div>
+        <div class="dash-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">Study Dashboard
+          <span style="margin-left:auto;display:flex;gap:6px">
+            <button class="topbar-btn" onclick="exportBackup()" title="Download all your shows, transcripts and vocabulary as a JSON file">⤓ Export backup</button>
+            <button class="topbar-btn" onclick="document.getElementById('backup-input').click()" title="Restore from a backup file">⤒ Import backup</button>
+            <input type="file" id="backup-input" accept="application/json,.json" hidden onchange="importBackup(this)">
+          </span>
+        </div>
         <div class="dash-grid" id="dash-cards"></div>
-        <div class="dash-section"><h3>Weekly Activity</h3><div class="activity-grid" id="activity-grid"></div>
+        <div class="dash-section"><h3>Last 4 Weeks</h3><div class="activity-grid" id="activity-grid"></div>
           <div style="display:flex;gap:6px;margin-top:6px;align-items:center">
             <span style="font-size:11px;color:var(--text3)">Less</span>
             <div style="width:14px;height:14px;border-radius:2px;background:var(--bg4)"></div>
@@ -1051,7 +1057,7 @@ function startQuickFlashcards(){switchView('review',null);document.querySelector
 // ============================================================
 // REVIEW / SPACED REPETITION
 // ============================================================
-function initReview(){const now=Date.now();const due=state.vocab.filter(v=>!v.nextReview||v.nextReview<=now||v.status==='new');const shuffled=[...due].sort(()=>Math.random()-0.5);state.reviewSession={queue:shuffled,idx:0,easy:0,med:0,hard:0};}
+function initReview(){const now=Date.now();const due=state.vocab.filter(v=>!v.nextReview||v.nextReview<=now||v.status==='new');const shuffled=shuffle([...due]);state.reviewSession={queue:shuffled,idx:0,easy:0,med:0,hard:0};}
 function renderReview(){
   const container=document.getElementById('review-content');if(!container)return;
   const{queue,idx,easy,med,hard}=state.reviewSession;
@@ -1062,23 +1068,42 @@ function renderReview(){
   container.innerHTML=`<div class="flashcard" id="flashcard" onclick="revealCard()"><div class="flashcard-word">${v.word}</div><div class="flashcard-hint">Click to reveal meaning</div><div class="flashcard-meaning">${v.meaning||'No meaning saved'}</div>${v.context?`<div class="flashcard-example">"${v.context}"</div>`:''}</div><div class="rating-btns" id="rating-btns" style="display:none"><button class="rating-btn rating-hard" onclick="rateCard('hard')">Hard</button><button class="rating-btn rating-medium" onclick="rateCard('medium')">Medium</button><button class="rating-btn rating-easy" onclick="rateCard('easy')">Easy</button></div><div style="text-align:center;margin-top:12px;font-size:12px;color:var(--text3)">Word ${idx+1} of ${queue.length} · ${v.level||'?'} · ${v.type||'?'}</div>`;
 }
 function revealCard(){const card=document.getElementById('flashcard');if(card){card.classList.add('revealed');document.getElementById('rating-btns').style.display='grid';}}
+// Fisher–Yates shuffle (unbiased, unlike sort(()=>Math.random()-0.5))
+function shuffle(arr){for(let i=arr.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[arr[i],arr[j]]=[arr[j],arr[i]];}return arr;}
+
+// Spaced repetition: each word keeps its own interval (in days) that grows
+// every time you know it and resets when you don't.
+//   hard   → 1 day, status "new"
+//   medium → interval × 1.5 (min 2 days), status "learning"
+//   easy   → interval × 2.5 (min 4 days), status "mastered" once ≥ 14 days
+const DAY=86400000;
 function rateCard(rating){
-  const{queue,idx}=state.reviewSession;const v=queue[idx];const now=Date.now();
-  if(rating==='easy'){state.reviewSession.easy++;v.status='mastered';const vE=state.vocab.find(e=>e.word===v.word);if(vE){vE.status='mastered';vE.nextReview=now+14*86400000;}}
-  else if(rating==='medium'){state.reviewSession.med++;v.status='learning';const vE=state.vocab.find(e=>e.word===v.word);if(vE){vE.status='learning';vE.nextReview=now+3*86400000;}}
-  else{state.reviewSession.hard++;const vE=state.vocab.find(e=>e.word===v.word);if(vE){vE.status='new';vE.nextReview=now+86400000;}}
+  const{queue,idx}=state.reviewSession;const v=queue[idx];if(!v)return;
+  const vE=state.vocab.find(e=>e.word===v.word);const now=Date.now();
+  const prev=(vE&&vE.interval)||0;let interval,status;
+  if(rating==='easy'){state.reviewSession.easy++;interval=Math.max(4,Math.round(prev*2.5));status=interval>=14?'mastered':'learning';}
+  else if(rating==='medium'){state.reviewSession.med++;interval=Math.max(2,Math.round(prev*1.5));status='learning';}
+  else{state.reviewSession.hard++;interval=1;status='new';}
+  v.status=status;
+  if(vE){vE.status=status;vE.interval=interval;vE.nextReview=now+interval*DAY;}
   state.reviewSession.idx++;save();renderReview();renderVocabPanel();
 }
 
 // ============================================================
 // DASHBOARD
 // ============================================================
+// Consecutive days with activity, counting back from today
+function getStreak(){
+  const act=state.activity||{};let streak=0;const d=new Date();
+  while(act[d.toDateString()]){streak++;d.setDate(d.getDate()-1);}
+  return streak;
+}
 function recordActivity(){const day=new Date().toDateString();if(!state.activity)state.activity={};state.activity[day]=(state.activity[day]||0)+1;save();}
 function renderDashboard(){
   const total=state.vocab.length;const mastered=state.vocab.filter(v=>v.status==='mastered').length;const learning=state.vocab.filter(v=>v.status==='learning').length;const newWords=state.vocab.filter(v=>v.status==='new').length;const b2=state.vocab.filter(v=>v.level==='B2').length;const c1=state.vocab.filter(v=>v.level==='C1').length;
   let totalEp=0,completedEp=0;state.shows.forEach(s=>s.seasons.forEach(ss=>ss.episodes.forEach(e=>{totalEp++;if(e.completed)completedEp++;})));
   const cards=document.getElementById('dash-cards');
-  if(cards)cards.innerHTML=`<div class="dash-card dash-card-accent"><div class="dash-card-label">Total Vocabulary</div><div class="dash-card-num">${total}</div><div class="dash-card-sub">${mastered} mastered</div></div><div class="dash-card"><div class="dash-card-label">Episodes Completed</div><div class="dash-card-num">${completedEp}</div><div class="dash-card-sub">of ${totalEp} total</div></div><div class="dash-card"><div class="dash-card-label">Study Streak</div><div class="dash-card-num">${Object.keys(state.activity||{}).length}</div><div class="dash-card-sub">days active</div></div><div class="dash-card"><div class="dash-card-label">B2 Words</div><div class="dash-card-num">${b2}</div><div class="dash-card-sub">upper intermediate</div></div><div class="dash-card"><div class="dash-card-label">C1 Words</div><div class="dash-card-num">${c1}</div><div class="dash-card-sub">advanced</div></div><div class="dash-card"><div class="dash-card-label">In Review</div><div class="dash-card-num">${learning}</div><div class="dash-card-sub">${newWords} new</div></div>`;
+  if(cards)cards.innerHTML=`<div class="dash-card dash-card-accent"><div class="dash-card-label">Total Vocabulary</div><div class="dash-card-num">${total}</div><div class="dash-card-sub">${mastered} mastered</div></div><div class="dash-card"><div class="dash-card-label">Episodes Completed</div><div class="dash-card-num">${completedEp}</div><div class="dash-card-sub">of ${totalEp} total</div></div><div class="dash-card"><div class="dash-card-label">Study Streak</div><div class="dash-card-num">${getStreak()}</div><div class="dash-card-sub">${(n=>n+(n===1?" day":" days"))(Object.keys(state.activity||{}).length)} active in total</div></div><div class="dash-card"><div class="dash-card-label">B2 Words</div><div class="dash-card-num">${b2}</div><div class="dash-card-sub">upper intermediate</div></div><div class="dash-card"><div class="dash-card-label">C1 Words</div><div class="dash-card-num">${c1}</div><div class="dash-card-sub">advanced</div></div><div class="dash-card"><div class="dash-card-label">In Review</div><div class="dash-card-num">${learning}</div><div class="dash-card-sub">${newWords} new</div></div>`;
   const grid=document.getElementById('activity-grid');
   if(grid){const days=[];const today=new Date();for(let i=27;i>=0;i--){const d=new Date(today);d.setDate(today.getDate()-i);days.push(d.toDateString());}grid.innerHTML=days.map(d=>{const count=state.activity&&state.activity[d]?state.activity[d]:0;const level=count===0?0:count<3?1:count<6?2:3;const isToday=d===today.toDateString();return`<div class="activity-day level-${level}${isToday?' today':''}" title="${d}: ${count}"></div>`;}).join('');}
   const cefrGrid=document.getElementById('cefr-grid');const levels=['A1','A2','B1','B2','C1','C2'];const colors={'A1':'var(--green)','A2':'var(--green)','B1':'var(--blue)','B2':'var(--accent)','C1':'var(--purple)','C2':'var(--red)'};
@@ -1503,6 +1528,34 @@ function toggleStudyMode(mode,btn){
 
 // ---------- TIME UTILS ----------
 function formatTime(sec){const m=Math.floor(sec/60);const s=Math.floor(sec%60);return`${m}:${s.toString().padStart(2,'0')}`;}
+
+// ============================================================
+// BACKUP (everything lives in localStorage — export it so it is never lost)
+// ============================================================
+function exportBackup(){
+  const data={app:'LinguaTrack',version:1,exportedAt:new Date().toISOString(),state};
+  const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download=`linguatrack-backup-${new Date().toISOString().slice(0,10)}.json`;
+  a.click();URL.revokeObjectURL(a.href);
+  notify('Backup downloaded','success');
+}
+function importBackup(input){
+  const file=input.files[0];if(!file)return;
+  const reader=new FileReader();
+  reader.onload=()=>{
+    try{
+      const data=JSON.parse(reader.result);
+      const incoming=data.state||data;
+      if(!Array.isArray(incoming.vocab)||!Array.isArray(incoming.shows))throw new Error('Not a LinguaTrack backup');
+      if(!confirm(`Replace your current data with this backup?\n${incoming.vocab.length} words · ${incoming.shows.length} shows`))return;
+      state={...state,...incoming};save();location.reload();
+    }catch(err){notify('Import failed: '+err.message,'info');}
+    finally{input.value='';}
+  };
+  reader.readAsText(file);
+}
 
 // ============================================================
 // KEYBOARD SHORTCUTS
